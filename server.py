@@ -52,8 +52,8 @@ async def stats_background_refresh():
                     network_name = _stats_cache.get(token, {}).get("network_name", "Unknown")
                     _stats_cache[token] = {"data": result, "timestamp": time.time(), "network_name": network_name}
                     ts = int(time.time() * 1000)
-                    stats_history_module.save_record(ts, network_name, result.get("paid", 0), result.get("unpaid", 0))
-                    stats_history_module.cleanup_old_records()
+                    await stats_history_module.save_record(ts, network_name, result.get("paid", 0), result.get("unpaid", 0))
+                    await stats_history_module.cleanup_old_records()
                 print(f"[Stats BG] Refreshed {len(_stats_cache)} token(s).")
             except Exception as e:
                 print(f"[Stats BG] Refresh failed: {e}")
@@ -63,7 +63,7 @@ async def stats_background_refresh():
 async def start_scheduler(app):
     """Starts background tasks for health and location modules."""
     # Start tasks without awaiting them to prevent blocking server startup
-    stats_history_module.init_db()
+    await stats_history_module.init_db()
     app.ctx.health_task = asyncio.create_task(health_module.run_scheduler())
     app.ctx.location_task = asyncio.create_task(location_module.start_background_task())
     app.ctx.stats_task = asyncio.create_task(stats_background_refresh())
@@ -432,7 +432,7 @@ class ApiHandlers:
         if not token or not network_name:
             return errorManager.handle_error(request, "No token or network_name provided", status_code=400)
         cutoff = int((time.time() - (30 * 24 * 60 * 60)) * 1000)
-        data = stats_history_module.get_history(network_name, since=cutoff)
+        data = await stats_history_module.get_history(network_name, since=cutoff)
         return response.json({"valid": True, "history": data})
 
     @staticmethod
