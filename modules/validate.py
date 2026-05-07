@@ -1,5 +1,4 @@
 from modules import user
 
-
-def validate_token(token):
-    return user.get_user_data(token)
+async def validate_token(token):
+    return await user.get_user_data(token)

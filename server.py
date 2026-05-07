@@ -47,8 +47,7 @@ async def stats_background_refresh():
         print(f"[Stats BG] Waking up, {len(_stats_cache)} token(s) in cache.")
         for token in list(_stats_cache.keys()):
             try:
-                loop = asyncio.get_running_loop()
-                result = await loop.run_in_executor(None, stats_module.get_transfer_stats, token)
+                result = await stats_module.get_transfer_stats(token)
                 if result.get("valid"):
                     network_name = _stats_cache.get(token, {}).get("network_name", "Unknown")
                     _stats_cache[token] = {"data": result, "timestamp": time.time(), "network_name": network_name}
@@ -202,9 +201,9 @@ class WebHandlers:
             auth_code = request.form.get("auth_code", "")
 
             if login_mode == "auth_code":
-                api_response = login_module.login_with_code(auth_code)
+                api_response = await login_module.login_with_code(auth_code)
             else:
-                api_response = login_module.login_with_password(username, password)
+                api_response = await login_module.login_with_password(username, password)
 
             if "error" in api_response and api_response.get("error"):
                 error_data = api_response["error"]
@@ -274,9 +273,9 @@ class ApiHandlers:
         password = data.get("password", "")
 
         if login_mode == "auth_code":
-            api_response = login_module.login_with_code(auth_code)
+            api_response = await login_module.login_with_code(auth_code)
         else:
-            api_response = login_module.login_with_password(username, password)
+            api_response = await login_module.login_with_password(username, password)
         return response.json(api_response)
 
     @staticmethod
@@ -287,7 +286,7 @@ class ApiHandlers:
             return errorManager.handle_error(
                 request, "No token provided", status_code=400
             )
-        result = reliability_module.get_reliability_data(token)
+        result = await reliability_module.get_reliability_data(token)
         if not result.get("valid") and result.get("reason"):
             return errorManager.handle_error(
                 request, result.get("reason"), status_code=400
@@ -305,10 +304,10 @@ class ApiHandlers:
         cached = _stats_cache.get(token)
         if cached and (time.time() - cached["timestamp"]) < _STATS_TTL:
             return response.json(cached["data"])
-        loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(None, stats_module.get_transfer_stats, token)
+        
+        result = await stats_module.get_transfer_stats(token)
         if result.get("valid"):
-            user_result = await loop.run_in_executor(None, user_module.get_user_data, token)
+            user_result = await user_module.get_user_data(token)
             network_name = user_result.get("network_name", "Unknown") if user_result.get("valid") else "Unknown"
             _stats_cache[token] = {"data": result, "timestamp": time.time(), "network_name": network_name}
         if not result.get("valid") and result.get("reason"):
@@ -325,7 +324,7 @@ class ApiHandlers:
             return errorManager.handle_error(
                 request, "No token provided", status_code=400
             )
-        result = user_module.get_user_data(token)
+        result = await user_module.get_user_data(token)
         if not result.get("valid") and result.get("reason"):
             return errorManager.handle_error(
                 request, result.get("reason"), status_code=400
@@ -341,9 +340,7 @@ class ApiHandlers:
                 request, "No token provided", status_code=400
             )
 
-        # Run blocking validation in executor to prevent server freeze
-        loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(None, validate_module.validate_token, token)
+        result = await validate_module.validate_token(token)
 
         # Pass network errors to frontend for optimistic handling
         if result.get("network_error"):
@@ -358,13 +355,13 @@ class ApiHandlers:
     @staticmethod
     async def quote(request):
         """API endpoint to get quotes."""
-        result = quotes.get_all_quotes()
+        result = await quotes.get_all_quotes()
         return response.json(result)
 
     @staticmethod
     async def locations(request):
         """API endpoint for provider locations."""
-        result = location_module.get_provider_locations()
+        result = await location_module.get_provider_locations()
         return response.json(result)
 
     @staticmethod
@@ -382,9 +379,13 @@ class ApiHandlers:
                 request, "No token provided", status_code=400
             )
 
-        leaderboard_res = leaderboard_module.get_leaderboard_data(token)
-        ranking_res = ranking_module.get_ranking_data(token)
-        user_res = user_module.get_user_data(token)
+        leaderboard_res_task = leaderboard_module.get_leaderboard_data(token)
+        ranking_res_task = ranking_module.get_ranking_data(token)
+        user_res_task = user_module.get_user_data(token)
+
+        leaderboard_res, ranking_res, user_res = await asyncio.gather(
+            leaderboard_res_task, ranking_res_task, user_res_task
+        )
 
         if not leaderboard_res.get("valid") or not ranking_res.get("valid"):
             reason = leaderboard_res.get("reason") or ranking_res.get("reason")
