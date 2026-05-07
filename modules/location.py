@@ -1,11 +1,10 @@
 import sqlite3
 import asyncio
-import aiohttp
 from datetime import datetime, timedelta
 from typing import Optional, Dict, List, Any
 import os
-import requests
 import logging
+from modules import api_client
 
 logger = logging.getLogger(__name__)
 
@@ -85,35 +84,20 @@ async def fetch_upstream_with_retry() -> Optional[Dict[str, Any]]:
     Fetch provider locations from upstream API with 10-retry logic.
     Returns None if all retries fail.
     """
-    async with aiohttp.ClientSession() as session:
-        for attempt in range(1, MAX_RETRIES + 1):
-            try:
-                async with session.get(
-                    UPSTREAM_API, timeout=aiohttp.ClientTimeout(total=10)
-                ) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        logger.info(
-                            f"[Location] Successfully fetched upstream data (attempt {attempt})"
-                        )
-                        return data
-                    else:
-                        logger.error(
-                            f"[Location] HTTP {response.status} on attempt {attempt}"
-                        )
-            except asyncio.TimeoutError:
-                logger.error(f"[Location] Timeout on attempt {attempt}/{MAX_RETRIES}")
-            except Exception as e:
-                logger.error(
-                    f"[Location] Error on attempt {attempt}/{MAX_RETRIES}: {e}"
-                )
+    for attempt in range(1, MAX_RETRIES + 1):
+        data = await api_client.get(UPSTREAM_API, timeout=10)
+        if "error" not in data:
+            logger.info(f"[Location] Successfully fetched upstream data (attempt {attempt})")
+            return data
+        
+        logger.error(f"[Location] Attempt {attempt}/{MAX_RETRIES} failed: {data['error'].get('message')}")
 
-            if attempt < MAX_RETRIES:
-                logger.info(f"[Location] Waiting {RETRY_INTERVAL}s before retry...")
-                await asyncio.sleep(RETRY_INTERVAL)
+        if attempt < MAX_RETRIES:
+            logger.info(f"[Location] Waiting {RETRY_INTERVAL}s before retry...")
+            await asyncio.sleep(RETRY_INTERVAL)
 
-        logger.error(f"[Location] All {MAX_RETRIES} retries failed")
-        return None
+    logger.error(f"[Location] All {MAX_RETRIES} retries failed")
+    return None
 
 
 def get_all_tracked_countries() -> set:
@@ -160,13 +144,7 @@ def insert_snapshot(timestamp: int, locations: List[Dict]) -> None:
                     stable = 1 if loc.get("stable", False) else 0
                     strong_privacy = 1 if loc.get("strong_privacy", False) else 0
                 else:
-                    # Country is tracked but missing from API response
-                    # Try to retrieve country_code from current_locations if possible, or leave empty
-                    # For simplicity in this flow, we might lose country_code if not persisted.
-                    # Ideally we fetch it from current_locations.
-                    country_code = (
-                        ""  # Will be updated/preserved in current_locations logic
-                    )
+                    country_code = ""
                     provider_count = 0
                     stable = 0
                     strong_privacy = 0
@@ -196,11 +174,6 @@ def insert_snapshot(timestamp: int, locations: List[Dict]) -> None:
     except OSError as e:
         logger.error(f"[Location] Database access error during snapshot insertion: {e}")
         raise
-
-
-# ========================================
-# Task 4: Delta Calculation Logic
-# ========================================
 
 
 def get_snapshot_at_offset(
@@ -250,7 +223,6 @@ def calculate_delta(current_count: int, past_count: Optional[int]) -> Optional[i
 def format_delta_for_api(current_count: int, past_count: Optional[int]) -> Dict:
     """
     Format delta for API response with count, percent, direction, and previous count.
-    Returns: {"count": int|None, "percent": float|None, "direction": "up"|"down"|"neutral"|None, "prev_count": int|None}
     """
     if past_count is None:
         return {"count": None, "percent": None, "direction": None, "prev_count": None}
@@ -271,11 +243,6 @@ def format_delta_for_api(current_count: int, past_count: Optional[int]) -> Dict:
         "direction": direction,
         "prev_count": past_count,
     }
-
-
-# ========================================
-# Task 5: Update current_locations Table
-# ========================================
 
 
 def update_current_locations(timestamp: int) -> None:
@@ -323,7 +290,6 @@ def update_current_locations(timestamp: int) -> None:
                 )
 
                 # Upsert into current_locations
-                # We use COALESCE for country_code to preserve it if the new one is empty (e.g. from a zero-fill snapshot)
                 cursor.execute(
                     """
                     INSERT INTO current_locations 
@@ -365,13 +331,8 @@ def update_current_locations(timestamp: int) -> None:
         raise
 
 
-# ========================================
-# Task 6: Snapshot Purge Logic
-# ========================================
-
-
 def purge_old_snapshots(current_timestamp: int) -> None:
-    """Delete snapshots older than 26 hours (safeguard for 24h lookback)."""
+    """Delete snapshots older than 26 hours."""
     cutoff = current_timestamp - (26 * 60 * 60 * 1000)
 
     try:
@@ -392,18 +353,9 @@ def purge_old_snapshots(current_timestamp: int) -> None:
         raise
 
 
-# ========================================
-# Task 7: Main Update Function
-# ========================================
-
-
 async def update_location_data() -> None:
     """
-    Main hourly update function:
-    1. Fetch from upstream (with retries)
-    2. Insert snapshot
-    3. Calculate deltas
-    4. Purge old data
+    Main hourly update function.
     """
     logger.info("[Location] Starting hourly update...")
     timestamp = int(datetime.now().timestamp() * 1000)
@@ -451,28 +403,14 @@ async def update_location_data() -> None:
         raise
 
 
-# ========================================
-# Legacy Sync Function (RESTORED PROXY)
-# ========================================
-
-
-def get_provider_locations() -> Dict[str, Any]:
+async def get_provider_locations() -> Dict[str, Any]:
     """
-    Direct proxy to upstream API (Original behavior).
-    Returns data directly from BringYour API.
+    Direct proxy to upstream API.
     """
-    try:
-        response = requests.get(UPSTREAM_API, timeout=10)
-        response.raise_for_status()
-        return response.json()
-    except Exception as e:
-        logger.error(f"[Location] Upstream API fetch failed: {e}")
-        return {"locations": [], "error": str(e)}
-
-
-# ========================================
-# New History Endpoint (DB-Backed)
-# ========================================
+    data = await api_client.get(UPSTREAM_API, timeout=10)
+    if "error" in data:
+        return {"locations": [], "error": data["error"].get("message")}
+    return data
 
 
 def get_location_history() -> Dict[str, Any]:
@@ -556,10 +494,6 @@ def get_location_history() -> Dict[str, Any]:
         logger.error(f"[Location] History database read error: {e}")
         return {"history": {}, "error": str(e)}
 
-
-# ========================================
-# Task 8: Background Scheduler Setup
-# ========================================
 
 _background_task = None
 

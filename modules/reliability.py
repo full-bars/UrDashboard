@@ -1,25 +1,19 @@
-import requests
 import logging
+from modules import api_client
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-
-def get_reliability_data(token):
-    url = "https://api.bringyour.com/network/reliability"
+async def get_reliability_data(token):
+    url = "https://api.bringyour.com/transfer/reliability"
     headers = {"Authorization": f"Bearer {token}", "Accept": "*/*"}
 
-    try:
-        response = requests.get(url, headers=headers, timeout=10)
+    data = await api_client.get(url, headers=headers)
 
-        try:
-            data = response.json()
-            return {"valid": True, "data": data}
-        except ValueError:
-            return {"valid": False, "reason": "Server returned non-JSON response"}
-
-    except requests.RequestException:
+    if "error" in data:
         return {
-            "network_error": True,
-            "reason": "Request failed: Main Upstream Provider connection timeout or unreachable.",
+            "valid": False,
+            "reason": data["error"].get("message", "Unknown error"),
+            "network_error": data["error"].get("error_type") == "network_error"
         }
+
+    return {"valid": True, "reliability": data}
